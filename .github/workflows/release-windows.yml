@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo rustc --release --features c-api --target x86_64-pc-windows-msvc -- --crate-type cdylib
+          cargo rustc --lib --crate-type cdylib --release --features c-api --target x86_64-pc-windows-msvc
           Get-Item target/x86_64-pc-windows-msvc/release/tinyasr.dll, target/x86_64-pc-windows-msvc/release/tinyasr.dll.lib | Format-Table Name, Length
 
       - name: Verify C API exports and runtime smoke test
@@ -113,7 +113,7 @@ jobs:
             crt             = "static (+crt-static)"
             rustc           = $rustcVersion
             api_version     = $apiVersion
-            build_command   = "RUSTFLAGS='-C target-feature=+crt-static' cargo rustc --release --features c-api --target x86_64-pc-windows-msvc -- --crate-type cdylib"
+            build_command   = "RUSTFLAGS='-C target-feature=+crt-static' cargo rustc --lib --crate-type cdylib --release --features c-api --target x86_64-pc-windows-msvc"
             dll_size_bytes  = $dllSize
             dll_sha256      = $dllHash
             lib_sha256      = $implibHash

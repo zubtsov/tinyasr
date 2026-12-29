@@ -39,7 +39,7 @@ To build the Windows x64 DLL locally with MSVC:
 
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
-cargo rustc --release --features c-api --target x86_64-pc-windows-msvc -- --crate-type cdylib
+cargo rustc --lib --crate-type cdylib --release --features c-api --target x86_64-pc-windows-msvc
 # emits target/x86_64-pc-windows-msvc/release/tinyasr.dll and tinyasr.dll.lib
 ```
 
