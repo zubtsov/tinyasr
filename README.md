@@ -27,6 +27,24 @@ cargo build --release --features c-api
 # include headers are at include/tinyasr.h and include/tinylid.h (language identification)
 ```
 
+### Prebuilt Windows Binaries (x64 MSVC)
+
+Prebuilt Windows x64 shared libraries compiled with the MSVC toolchain (`x86_64-pc-windows-msvc`, statically linked CRT) are published on [GitHub Releases](https://github.com/zubtsov/tinyasr/releases):
+
+- **`tinyasr-<version>-windows-x64.zip`** — `tinyasr.dll`, `tinyasr.dll.lib` (MSVC import library), `include/tinyasr.h`, `include/tinylid.h`, `LICENSE`, and `BUILD_INFO.json`.
+- **`tinyasr-<version>-windows-x64-with-core-models.zip`** — the same SDK plus the shared core model assets (`models/silero_vad.onnx.gz`, `models/tinylid.bin.gz`, `models/tinypar.tpar.gz`).
+- **`SHA256SUMS.txt`** — SHA-256 checksums for all release assets and binaries.
+
+To build the Windows x64 DLL locally with MSVC:
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo rustc --release --features c-api --target x86_64-pc-windows-msvc -- --crate-type cdylib
+# emits target/x86_64-pc-windows-msvc/release/tinyasr.dll and tinyasr.dll.lib
+```
+
+Language `.tzf.gz` model packs can be downloaded on demand from [TelegramMessenger/TinyASR on Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) or from `models/`.
+
 ### Models
 
 **Full Benchmark**: https://dkaraush.github.io/tinyasr/benchmark.html
