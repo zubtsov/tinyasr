@@ -244,6 +244,7 @@ jobs:
           for d in (dist, stage_sdk, stage_bundle):
               if d.exists():
                   shutil.rmtree(d)
+          dist.mkdir(parents=True, exist_ok=True)
           for stage in (stage_sdk, stage_bundle):
               (stage / "include").mkdir(parents=True, exist_ok=True)
               shutil.copy2(lib_path, stage / lib_name)
