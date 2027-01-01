@@ -1,0 +1,348 @@
+name: Release Native Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version label for dry-run artifacts (does not publish a release)"
+        required: false
+        default: "v0.1.0-dev"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            lib_name: tinyasr.dll
+            implib_name: tinyasr.dll.lib
+            archive_ext: zip
+            rustflags: "-C target-feature=+crt-static"
+            crt: "static (+crt-static)"
+            smoke_test: true
+          - label: windows-arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            lib_name: tinyasr.dll
+            implib_name: tinyasr.dll.lib
+            archive_ext: zip
+            rustflags: "-C target-feature=+crt-static"
+            crt: "static (+crt-static)"
+            smoke_test: true
+          - label: macos-arm64
+            target: aarch64-apple-darwin
+            runner: macos-latest
+            lib_name: libtinyasr.dylib
+            implib_name: ""
+            archive_ext: tar.gz
+            rustflags: ""
+            crt: "system"
+            smoke_test: true
+          - label: macos-x64
+            target: x86_64-apple-darwin
+            runner: macos-latest
+            lib_name: libtinyasr.dylib
+            implib_name: ""
+            archive_ext: tar.gz
+            rustflags: ""
+            crt: "system"
+            smoke_test: false
+          - label: linux-x64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            lib_name: libtinyasr.so
+            implib_name: ""
+            archive_ext: tar.gz
+            rustflags: ""
+            crt: "glibc"
+            smoke_test: true
+          - label: linux-arm64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            lib_name: libtinyasr.so
+            implib_name: ""
+            archive_ext: tar.gz
+            rustflags: ""
+            crt: "glibc"
+            smoke_test: true
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - name: Checkout source and core model assets
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            Cargo.toml
+            LICENSE
+            README.md
+            src
+            include
+            models/silero_vad.onnx.gz
+            models/tinylid.bin.gz
+            models/tinypar.tpar.gz
+          sparse-checkout-cone-mode: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build tinyasr shared library (${{ matrix.target }})
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          LIB_NAME: ${{ matrix.lib_name }}
+          IMPLIB_NAME: ${{ matrix.implib_name }}
+        run: |
+          set -euo pipefail
+          cargo rustc --lib --crate-type cdylib --release --features c-api --target "$TARGET"
+          ls -lh "target/$TARGET/release/$LIB_NAME"
+          if [ -n "$IMPLIB_NAME" ]; then
+            ls -lh "target/$TARGET/release/$IMPLIB_NAME"
+          fi
+
+      - name: Verify C API exports and runtime smoke test
+        if: matrix.smoke_test == true
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          LIB_NAME: ${{ matrix.lib_name }}
+        run: |
+          python - <<'PY'
+          import ctypes, gzip, os, pathlib
+
+          lib_path = pathlib.Path("target") / os.environ["TARGET"] / "release" / os.environ["LIB_NAME"]
+          lib = ctypes.CDLL(str(lib_path.resolve()))
+
+          lib.tinyasr_version.argtypes = []
+          lib.tinyasr_version.restype = ctypes.c_uint32
+          version = int(lib.tinyasr_version())
+          print(f"tinyasr_version() = {version}")
+          assert version == 10, f"unexpected API version {version}"
+
+          u8p = ctypes.POINTER(ctypes.c_uint8)
+          lib.tinylid_load.argtypes = [u8p, ctypes.c_size_t]
+          lib.tinylid_load.restype = ctypes.c_void_p
+          lib.tinylid_free.argtypes = [ctypes.c_void_p]
+          lib.tinylid_free.restype = None
+          lib.tinylid_num_languages.argtypes = [ctypes.c_void_p]
+          lib.tinylid_num_languages.restype = ctypes.c_uint32
+          lib.tinylid_set_vad.argtypes = [ctypes.c_void_p, u8p, ctypes.c_size_t]
+          lib.tinylid_set_vad.restype = ctypes.c_int32
+
+          lid_bytes = gzip.decompress(pathlib.Path("models/tinylid.bin.gz").read_bytes())
+          vad_bytes = gzip.decompress(pathlib.Path("models/silero_vad.onnx.gz").read_bytes())
+          lid_buf = (ctypes.c_uint8 * len(lid_bytes)).from_buffer_copy(lid_bytes)
+          vad_buf = (ctypes.c_uint8 * len(vad_bytes)).from_buffer_copy(vad_bytes)
+          lid = lib.tinylid_load(lid_buf, len(lid_bytes))
+          assert lid, "tinylid_load returned NULL"
+          try:
+              rc = int(lib.tinylid_set_vad(lid, vad_buf, len(vad_bytes)))
+              assert rc == 0, f"tinylid_set_vad failed with {rc}"
+              n_langs = int(lib.tinylid_num_languages(lid))
+              print(f"tinylid_num_languages() = {n_langs}")
+              assert n_langs >= 70, f"unexpected language count {n_langs}"
+          finally:
+              lib.tinylid_free(lid)
+          print("C API smoke test PASSED")
+          PY
+
+      - name: Stage release packages and checksums
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+          LIB_NAME: ${{ matrix.lib_name }}
+          IMPLIB_NAME: ${{ matrix.implib_name }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+          RUSTFLAGS_VAL: ${{ matrix.rustflags }}
+          CRT_VAL: ${{ matrix.crt }}
+          SMOKE_TEST: ${{ matrix.smoke_test }}
+        run: |
+          python - <<'PY'
+          import ctypes, hashlib, json, os, re, shutil, subprocess, tarfile, zipfile
+          from pathlib import Path
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          tag = (ref_name if ref_type == "tag" else os.environ.get("INPUT_TAG", "")) or "v0.1.0-dev"
+          if not re.fullmatch(r"v[0-9A-Za-z._-]+", tag):
+              raise SystemExit(f"Invalid release tag {tag!r}: expected a simple v* tag")
+
+          label = os.environ["LABEL"]
+          target = os.environ["TARGET"]
+          lib_name = os.environ["LIB_NAME"]
+          implib_name = os.environ.get("IMPLIB_NAME", "")
+          archive_ext = os.environ["ARCHIVE_EXT"]
+          rustflags = os.environ.get("RUSTFLAGS_VAL", "")
+          crt = os.environ["CRT_VAL"]
+          smoke_test = os.environ.get("SMOKE_TEST", "false").lower() == "true"
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          lib_path = Path("target") / target / "release" / lib_name
+          implib_path = (Path("target") / target / "release" / implib_name) if implib_name else None
+          lib_hash = sha256_file(lib_path)
+          implib_hash = sha256_file(implib_path) if implib_path else None
+          rustc_version = subprocess.check_output(["rustc", "--version"], text=True).strip()
+
+          api_version = None
+          if smoke_test:
+              lib = ctypes.CDLL(str(lib_path.resolve()))
+              lib.tinyasr_version.restype = ctypes.c_uint32
+              api_version = int(lib.tinyasr_version())
+
+          build_cmd = f"cargo rustc --lib --crate-type cdylib --release --features c-api --target {target}"
+          if rustflags:
+              build_cmd = f"RUSTFLAGS='{rustflags}' {build_cmd}"
+
+          build_info = {
+              "upstream_repo": "https://github.com/dkaraush/tinyasr",
+              "release_repo": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}",
+              "tag": tag,
+              "commit": os.environ["GITHUB_SHA"],
+              "license": "Apache-2.0",
+              "platform": label,
+              "target": target,
+              "crt": crt,
+              "rustc": rustc_version,
+              "api_version": api_version,
+              "build_command": build_cmd,
+              "lib_name": lib_name,
+              "lib_size_bytes": lib_path.stat().st_size,
+              "lib_sha256": lib_hash,
+          }
+          if implib_path:
+              build_info["implib_name"] = implib_name
+              build_info["implib_sha256"] = implib_hash
+
+          dist = Path("dist")
+          stage_sdk = Path("stage-sdk")
+          stage_bundle = Path("stage-bundle")
+          for d in (dist, stage_sdk, stage_bundle):
+              if d.exists():
+                  shutil.rmtree(d)
+          for stage in (stage_sdk, stage_bundle):
+              (stage / "include").mkdir(parents=True, exist_ok=True)
+              shutil.copy2(lib_path, stage / lib_name)
+              if implib_path:
+                  shutil.copy2(implib_path, stage / implib_name)
+              shutil.copy2("include/tinyasr.h", stage / "include" / "tinyasr.h")
+              shutil.copy2("include/tinylid.h", stage / "include" / "tinylid.h")
+              shutil.copy2("LICENSE", stage / "LICENSE")
+              (stage / "BUILD_INFO.json").write_text(json.dumps(build_info, indent=2) + "\n", encoding="utf-8")
+
+          (stage_bundle / "models").mkdir(parents=True, exist_ok=True)
+          for model in ("silero_vad.onnx.gz", "tinylid.bin.gz", "tinypar.tpar.gz"):
+              shutil.copy2(Path("models") / model, stage_bundle / "models" / model)
+
+          def write_archive(src_dir: Path, out_path: Path) -> None:
+              if archive_ext == "zip":
+                  with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                      for f in sorted(p for p in src_dir.rglob("*") if p.is_file()):
+                          zf.write(f, f.relative_to(src_dir).as_posix())
+              else:
+                  with tarfile.open(out_path, "w:gz") as tf:
+                      for f in sorted(p for p in src_dir.rglob("*") if p.is_file()):
+                          tf.add(f, arcname=f.relative_to(src_dir).as_posix())
+
+          sdk_archive = dist / f"tinyasr-{tag}-{label}.{archive_ext}"
+          bundle_archive = dist / f"tinyasr-{tag}-{label}-with-core-models.{archive_ext}"
+          write_archive(stage_sdk, sdk_archive)
+          write_archive(stage_bundle, bundle_archive)
+
+          sums = [
+              f"{sha256_file(sdk_archive)}  {sdk_archive.name}",
+              f"{sha256_file(bundle_archive)}  {bundle_archive.name}",
+              f"{lib_hash}  {label}/{lib_name}",
+          ]
+          if implib_hash:
+              sums.append(f"{implib_hash}  {label}/{implib_name}")
+          sums_file = dist / f"{label}.SHA256SUMS.txt"
+          sums_file.write_text("\n".join(sums) + "\n", encoding="utf-8")
+          print(sums_file.read_text(encoding="utf-8"), end="")
+          PY
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyasr-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: tinyasr-*
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          cat dist/*.SHA256SUMS.txt | sort -k2 > dist/SHA256SUMS.txt
+          rm -f dist/*.SHA256SUMS.txt
+          short_sha="${SHA:0:7}"
+          cat > /tmp/RELEASE_NOTES.md <<EOF
+          Prebuilt native C-API binaries built from \`dkaraush/tinyasr\` (\`${short_sha}\`, Apache-2.0).
+
+          ### Platforms
+
+          | Platform | Rust target | Library |
+          |---|---|---|
+          | Windows x64 | \`x86_64-pc-windows-msvc\` (static CRT) | \`tinyasr.dll\`, \`tinyasr.dll.lib\` |
+          | Windows ARM64 | \`aarch64-pc-windows-msvc\` (static CRT) | \`tinyasr.dll\`, \`tinyasr.dll.lib\` |
+          | macOS Apple Silicon | \`aarch64-apple-darwin\` | \`libtinyasr.dylib\` |
+          | macOS Intel | \`x86_64-apple-darwin\` | \`libtinyasr.dylib\` |
+          | Linux x64 | \`x86_64-unknown-linux-gnu\` | \`libtinyasr.so\` |
+          | Linux ARM64 | \`aarch64-unknown-linux-gnu\` | \`libtinyasr.so\` |
+
+          Each platform ships both an SDK archive (\`tinyasr-${TAG}-<platform>.{zip,tar.gz}\`) and a core-models bundle (\`tinyasr-${TAG}-<platform>-with-core-models.{zip,tar.gz}\` containing \`silero_vad.onnx.gz\`, \`tinylid.bin.gz\`, and \`tinypar.tpar.gz\`), plus unified \`SHA256SUMS.txt\`.
+
+          Download individual language \`.tzf.gz\` model packs from [TelegramMessenger/TinyASR on Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) or this repository's \`models/\` directory.
+          EOF
+          shopt -s nullglob
+          assets=(dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt)
+          gh release create "$TAG" "${assets[@]}" \
+            --repo "$REPO" \
+            --title "tinyasr ${TAG} (Windows, macOS, Linux)" \
+            --notes-file /tmp/RELEASE_NOTES.md

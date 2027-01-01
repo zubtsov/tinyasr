@@ -4,10 +4,10 @@
 >
 > This is a packaging and binary-distribution fork of [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (Apache-2.0). All library source code, C headers, models, and benchmarks come unmodified from upstream.
 >
-> - **Motivation:** Upstream `Cargo.toml` configures `crate-type = ["rlib", "staticlib"]` and documents building `libtinyasr.a` from source. Integrating `tinyasr`'s C API into native Windows applications (C/C++, .NET, Python `ctypes`, etc.) therefore otherwise requires installing a Rust MSVC toolchain and building a `cdylib` manually. This fork exists to provide ready-to-use, reproducible Windows x64 DLL releases.
+> - **Motivation:** Upstream `Cargo.toml` configures `crate-type = ["rlib", "staticlib"]` and documents building `libtinyasr.a` from source. Integrating `tinyasr`'s C API into native applications (C/C++, .NET, Python `ctypes`, etc.) therefore otherwise requires installing a Rust toolchain and building a `cdylib` manually. This fork exists to provide ready-to-use, reproducible prebuilt shared-library releases for Windows, macOS, and Linux (x64 and ARM64).
 > - **What this fork adds:** Only two files differ from upstream:
->   - [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) — a GitHub Actions workflow triggered on `v*` tags (and manual `workflow_dispatch` dry runs) that builds `tinyasr.dll` + `tinyasr.dll.lib` for `x86_64-pc-windows-msvc` with a statically linked CRT (`+crt-static`), runs a Python `ctypes` C API smoke test (`tinyasr_version`, `tinylid_load`, `tinylid_set_vad`, `tinylid_num_languages`), packages SDK and core-model zip archives with `BUILD_INFO.json` and `SHA256SUMS.txt`, and publishes them to [GitHub Releases](https://github.com/zubtsov/tinyasr/releases).
->   - Documentation in this README for downloading and locally building the Windows x64 DLL (see [Prebuilt Windows Binaries](#prebuilt-windows-binaries-x64-msvc)).
+>   - [`.github/workflows/release.yml`](.github/workflows/release.yml) — a GitHub Actions workflow triggered on `v*` tags (and manual `workflow_dispatch` dry runs) that builds `tinyasr.dll` (+ `tinyasr.dll.lib`, static CRT) on Windows (`x86_64`, `aarch64`), `libtinyasr.dylib` on macOS (`aarch64`, `x86_64`), and `libtinyasr.so` on Linux (`x86_64`, `aarch64`), runs a Python `ctypes` C API smoke test on native runners (`tinyasr_version`, `tinylid_load`, `tinylid_set_vad`, `tinylid_num_languages`), packages SDK and core-model archives with `BUILD_INFO.json` and unified `SHA256SUMS.txt`, and publishes them to [GitHub Releases](https://github.com/zubtsov/tinyasr/releases).
+>   - Documentation in this README for downloading and locally building the shared libraries (see [Prebuilt Binaries (Windows, macOS, Linux)](#prebuilt-binaries-windows-macos-linux)).
 > - **What this fork does not change:** No patches to `src/`, `include/`, `Cargo.toml`, `LICENSE`, or model files. For bug reports, feature requests, or model updates, please use [upstream `dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr).
 
 **tinyasr** is a lightweight speech recognition library and collection of quantized INT4 Zipformer models bringing competitive, multilingual ASR accuracy at a tiny download size (~30–38 MiB per model) for 75 languages to every device — mobile, desktop, and browser (WebAssembly).
@@ -37,24 +37,40 @@ cargo build --release --features c-api
 # include headers are at include/tinyasr.h and include/tinylid.h (language identification)
 ```
 
-### Prebuilt Windows Binaries (x64 MSVC)
+### Prebuilt Binaries (Windows, macOS, Linux)
 
-Prebuilt Windows x64 shared libraries compiled with the MSVC toolchain (`x86_64-pc-windows-msvc`, statically linked CRT via `+crt-static` so no separate Visual C++ Redistributable is required) are published on [GitHub Releases](https://github.com/zubtsov/tinyasr/releases) by [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml).
+Prebuilt shared libraries are published on [GitHub Releases](https://github.com/zubtsov/tinyasr/releases) by [`.github/workflows/release.yml`](.github/workflows/release.yml) for:
 
-Each release provides:
+| Platform | Target | Library | Archive |
+|---|---|---|---|
+| Windows x64 | `x86_64-pc-windows-msvc` (static CRT) | `tinyasr.dll`, `tinyasr.dll.lib` | `.zip` |
+| Windows ARM64 | `aarch64-pc-windows-msvc` (static CRT) | `tinyasr.dll`, `tinyasr.dll.lib` | `.zip` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `libtinyasr.dylib` | `.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | `libtinyasr.dylib` | `.tar.gz` |
+| Linux x64 | `x86_64-unknown-linux-gnu` | `libtinyasr.so` | `.tar.gz` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | `libtinyasr.so` | `.tar.gz` |
 
-- **`tinyasr-<version>-windows-x64.zip`** — `tinyasr.dll`, `tinyasr.dll.lib` (MSVC import library), `include/tinyasr.h`, `include/tinylid.h`, `LICENSE`, and `BUILD_INFO.json` (source commit, tag, `rustc` version, C API version, build command, size, and SHA-256 hashes).
-- **`tinyasr-<version>-windows-x64-with-core-models.zip`** — the same SDK plus the shared core model assets (`models/silero_vad.onnx.gz`, `models/tinylid.bin.gz`, `models/tinypar.tpar.gz`).
-- **`SHA256SUMS.txt`** — SHA-256 checksums for both release archives, `tinyasr.dll`, and `tinyasr.dll.lib`.
+Each release provides per platform:
 
-Releases are built on `windows-latest` when a `v*` tag is pushed, and smoke-tested via Python `ctypes` before publishing. Manual `workflow_dispatch` runs produce downloadable workflow artifacts without creating a GitHub Release.
+- **`tinyasr-<version>-<platform>.{zip,tar.gz}`** — shared library (plus `tinyasr.dll.lib` on Windows), `include/tinyasr.h`, `include/tinylid.h`, `LICENSE`, and `BUILD_INFO.json` (source commit, tag, `rustc` version, C API version, build command, size, and SHA-256 hashes).
+- **`tinyasr-<version>-<platform>-with-core-models.{zip,tar.gz}`** — the same SDK plus the shared core model assets (`models/silero_vad.onnx.gz`, `models/tinylid.bin.gz`, `models/tinypar.tpar.gz`).
+- **`SHA256SUMS.txt`** — unified SHA-256 checksums for all release archives and libraries.
 
-To build the Windows x64 DLL locally with MSVC:
+Releases are built when a `v*` tag is pushed, and smoke-tested via Python `ctypes` on native runners before publishing (`macos-x64` is cross-compiled on `macos-latest`). Manual `workflow_dispatch` runs produce downloadable workflow artifacts without creating a GitHub Release.
+
+To build locally on Windows (MSVC):
 
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
 cargo rustc --lib --crate-type cdylib --release --features c-api --target x86_64-pc-windows-msvc
 # emits target/x86_64-pc-windows-msvc/release/tinyasr.dll and tinyasr.dll.lib
+```
+
+To build locally on macOS / Linux:
+
+```bash
+cargo rustc --lib --crate-type cdylib --release --features c-api
+# emits target/release/libtinyasr.dylib (macOS) or target/release/libtinyasr.so (Linux)
 ```
 
 Language `.tzf.gz` model packs can be downloaded on demand from [TelegramMessenger/TinyASR on Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) or from `models/`.
